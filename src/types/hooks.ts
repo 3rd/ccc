@@ -125,6 +125,19 @@ export interface HookCommand extends HookEnabledFlag {
   async?: boolean;
   // run in background, wake model on exit code 2 (blocking error); implies async (v2.1.64)
   asyncRewake?: boolean;
+  // @internal honored only on UserPromptSubmit hooks of the official security-guidance plugin:
+  // the prompt goes to the model without waiting for this hook, the hook's output is ignored,
+  // and tools wait until it exits or times out (v2.1.329)
+  holdsTools?: boolean;
+  // @internal starts the system-reminder the model sees when an asyncRewake hook exits with
+  // code 2; the hook's output follows it; an empty string is rejected (v2.1.101)
+  rewakeMessage?: string;
+  // @internal one-line summary the terminal shows when an asyncRewake hook exits with code 2;
+  // defaults to "Stop hook feedback"; an empty string is rejected (v2.1.108)
+  rewakeSummary?: string;
+  // @internal whether a cloud session driven from this machine may use this hook: "device"
+  // offers it and runs it here, "skip" never offers it; any other value counts as "skip" (v2.1.242)
+  cloud?: "device" | "skip";
 }
 
 export interface HookPrompt extends HookEnabledFlag {
@@ -159,6 +172,9 @@ export interface HookHttp extends HookEnabledFlag {
   allowedEnvVars?: string[];
   // custom spinner status message while hook runs (v2.1.63)
   statusMessage?: string;
+  // @internal whether a cloud session driven from this machine may use this hook: "device"
+  // offers it and runs it here, "skip" never offers it; any other value counts as "skip" (v2.1.242)
+  cloud?: "device" | "skip";
 }
 
 // agentic verifier hook: runs an agent to verify conditions (v2.1.63)
@@ -187,6 +203,10 @@ export interface HookMcpTool extends HookEnabledFlag {
   input?: Record<string, unknown>;
   timeout?: number;
   once?: boolean;
+  // "block" blocks the guarded action each time the call fails: server not connected or signed
+  // in, timeout, error, or an answer that is not a hook's JSON output, {} or nothing; ignored on
+  // Setup, SessionStart, Stop, SubagentStop, TaskCompleted, TeammateIdle (v2.1.328)
+  onFailure?: "continue" | "block";
   // permission rule syntax to filter when this hook runs, e.g. "Bash(git *)"
   if?: string;
   // custom spinner status message while hook runs

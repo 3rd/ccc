@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { gcAndSweep } from "bun:jsc";
 import * as fs from "fs";
 import { createRequire } from "node:module";
 import * as path from "path";
@@ -1136,7 +1137,8 @@ const run = async () => {
   let importPath = extractedCliPath;
 
   const patchTask = startup.start("Apply runtime patches");
-  const { applyBuiltInPatches, applyUserPatches } = await import("@/patches/cli-patches");
+
+  const { applyRuntimePatches } = await import("@/patches/cli-patches");
   const {
     computePatchKey,
     dropPatchedEntry,
@@ -1149,6 +1151,7 @@ const run = async () => {
   const { PREAMBLE_VERSION } = await import("@/native/preamble");
   const { readGraphManifest } = await import("@/native/cache");
   const { readGraphText, splitGraphText } = await import("@/native/graph-text");
+
   const patchList = patches ?? [];
   const cacheMode = patchCacheMode();
   let patchKey =
@@ -1173,31 +1176,14 @@ const run = async () => {
   const allApplied: string[] = [];
   const allMissed: string[] = [];
 
-  const applyPatchesTo = (content: string) => {
-    const applied: string[] = [];
-    const missed: string[] = [];
-
-    // apply built-in patches (lsp fixes, feature disabling)
-    const builtIn = applyBuiltInPatches(content);
-    content = builtIn.content;
-    applied.push(...builtIn.applied);
-    missed.push(...builtIn.missed);
-
-    // apply user-defined patches from settings
-    if (patchList.length > 0) {
-      const user = applyUserPatches(content, patchList);
-      content = user.content;
-      applied.push(...user.applied);
-      missed.push(...user.missed);
-    }
-    return { content, applied, missed };
-  };
-
   // graph variant: patches run over the joined module text so anchors that span
   // two modules still match, then the result is split back into module files
   const deriveGraphPatched = (dir: string) => {
     const graph = readGraphText(dir);
-    const result = applyPatchesTo(graph.combined);
+
+    // each callback can allocate several full bundle strings before the synchronous patch loop yields.
+    // sweep between callbacks so earlier versions don't accumulate for the rest of preparation.
+    const result = applyRuntimePatches(graph.combined, patchList, gcAndSweep);
     const parts = splitGraphText(graph, result.content);
 
     const patchedModules = new Map<string, string>();
@@ -1206,7 +1192,8 @@ const run = async () => {
     }
 
     return {
-      graph,
+      modules: graph.modules,
+      originals: graph.originals,
       patchedModules: patchedModules.size > 0 ? patchedModules : null,
       applied: result.applied,
       missed: result.missed,
@@ -1284,8 +1271,8 @@ const run = async () => {
           // every module is compared, patched or not: a key collision can leave
           // the cached graph patched in modules the fresh derivation left alone,
           // and that divergence must fail verification
-          for (const [index, rel] of derived.graph.modules.entries()) {
-            const content = derived.patchedModules.get(rel) ?? derived.graph.originals[index]!;
+          for (const [index, rel] of derived.modules.entries()) {
+            const content = derived.patchedModules.get(rel) ?? derived.originals[index]!;
             let cachedContent: string;
             try {
               cachedContent = fs.readFileSync(path.join(cachedGraphDir, rel), "utf8");

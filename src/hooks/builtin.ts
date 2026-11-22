@@ -79,6 +79,7 @@ const builtins: BuiltinCommands = {
     event: "PermissionRequest",
     id: "builtin-recorder",
     source: "builtin",
+    scope: "all",
     batchable: true,
     handler: eventRecorder.record,
   }),

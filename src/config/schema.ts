@@ -10,7 +10,7 @@ export const agentDefinitionSchema = z.object({
   mcpServers: z.array(z.union([z.string(), z.record(z.string(), z.unknown())])).optional(),
   maxTurns: z.number().int().positive().optional(),
   // token count at which this agent compacts as a subagent; only lowers the inherited window (v2.1.296)
-  autoCompactWindow: z.number().int().min(100_000).max(1_000_000).optional(),
+  autoCompactWindow: z.number().int().min(100_000).optional(),
   // auto-submitted as the first user turn when this agent is the main thread agent (v2.1.83)
   initialPrompt: z.string().optional(),
   // run this agent as a background task (non-blocking, fire-and-forget) when invoked (v2.1.89)
@@ -31,6 +31,8 @@ export const agentDefinitionSchema = z.object({
   observer: z.string().optional(),
   // postamble appended after the harness-owned default to each activity digest sent to the observer; blank is treated as unset (v2.1.200)
   observerMessage: z.string().optional(),
+  // on an observer's own definition: false leaves tool results, auto-loaded CLAUDE.md content and discovered skills out of its activity digests; defaults to true (v2.1.328)
+  observeToolResults: z.boolean().optional(),
   // false stops subagents this agent spawns from inheriting its observer; defaults to true (v2.1.218)
   observeSubagents: z.boolean().optional(),
   // per-agent hooks: same shape as settings.hooks (event name → array of matchers)
@@ -301,6 +303,8 @@ const baseSettingsSchema = z.object({
   disableSkillShellExecution: z.boolean().optional(),
   // remove bundled skills + workflows entirely (built-in slash commands stay typable but hidden from the model); plugins and .claude/ skills+commands unaffected; equivalent to CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 (v2.1.170)
   disableBundledSkills: z.boolean().optional(),
+  // true stops listing and loading the skills of MCP servers Claude Code connects to directly; connectors reached through Anthropic keep theirs; honored only from managed settings (v2.1.330)
+  disableDirectMcpSkills: z.boolean().optional(),
   // Windows only: keep each Bash command in one argument to bash so endpoint security tools see it whole; commands of about 7,000 chars or more may arrive cut short; honored only from managed settings (v2.1.319)
   disableWindowsBashCommandSplit: z.boolean().optional(),
   // default shell for ! commands: bash (default) or powershell (v2.1.85)
@@ -336,7 +340,7 @@ const baseSettingsSchema = z.object({
         // replaces top-level maxEffortLevel for this model within one settings file ("max" exempts it); lowest across files wins; key also matches dated, [1m], Bedrock and Vertex spellings (v2.1.269)
         maxEffortLevel: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
         // "auto" uses the window tuned for the model; replaces top-level autoCompactWindow for this model within one settings file; key also matches dated, [1m], Bedrock and Vertex spellings (v2.1.288)
-        autoCompactWindow: z.union([z.literal("auto"), z.number().int().min(100_000).max(1_000_000)]).optional(),
+        autoCompactWindow: z.union([z.literal("auto"), z.number().int().min(100_000)]).optional(),
       }),
     )
     .optional(),
@@ -346,7 +350,7 @@ const baseSettingsSchema = z.object({
   advisorModel: z.string().optional(),
 
   // auto-compact window size in tokens (v2.1.90)
-  autoCompactWindow: z.number().int().min(100_000).max(1_000_000).optional(),
+  autoCompactWindow: z.number().int().min(100_000).optional(),
 
   // @internal emit a <total_tokens>N tokens left</total_tokens> block in the system prompt
   // and after each tool result; 'infinite' = Infinite, 'fixed' = 5000000, 'countdown' = live
@@ -473,8 +477,11 @@ const baseSettingsSchema = z.object({
   forceLoginGatewayUrl: z.string().optional(),
   // IPv4 CIDR blocks (at most 4, /8 to /32, non-overlapping, outside private space) where /login accepts a gateway over a direct connection from an address inside the same block; honored only from managed settings (v2.1.269)
   gatewayInternalNetworks: z.array(z.string()).optional(),
-  // auto-select organization UUID during login (requires forceLoginMethod)
-  forceLoginOrgUUID: z.string().optional(),
+  // organization UUID a login must belong to, or a list of UUIDs where any one is accepted; only a
+  // single UUID is preselected during login (requires forceLoginMethod)
+  forceLoginOrgUUID: z.union([z.string(), z.array(z.string())]).optional(),
+  // self-hosted runner hosts only: lets a Claude Code started by a runner session's command use the runner's model access (--nested-model-access) under forceLoginOrgUUID or forceLoginMethod; honored only from this machine's own administrator sources (v2.1.327)
+  allowNestedModelAccessUnderForceLogin: z.boolean().optional(),
   // unset allows every provider, empty allows none; customEndpoint only for a URL pinned in the same managed env; managed settings only (v2.1.285)
   allowedProviders: z
     .array(z.enum(["anthropic", "customEndpoint", "bedrock", "vertex", "foundry", "anthropicAws", "mantle", "gateway"]))
@@ -616,6 +623,11 @@ const baseSettingsSchema = z.object({
   // "refuse" opts this session out; unset = auto-deliver only when the sender's
   // permission-mode class matches this session's (v2.1.226)
   crossSessionInbound: z.enum(["accept", "hold", "refuse"]).optional(),
+  // @internal delivery notices for messages between this session and cloud or Remote Control
+  // sessions: "on" (default) starts at most 30 turns an hour and one per recipient that holds,
+  // "always" lifts both limits, "off" sends none about those sessions; read only from managed
+  // and user settings, and --settings (CCC's cli.settings) counts only with "off" (v2.1.328)
+  remoteMessageReceipts: z.enum(["on", "always", "off"]).optional(),
   // max time a permission/user dialog forwarded to a remote client stays parked awaiting
   // an answer (and how long a HELD cross-session message awaits approval) before resolving
   // to its safe no-action default; CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS overrides (v2.1.226)
@@ -683,6 +695,10 @@ const baseSettingsSchema = z.object({
   allowManagedPermissionRulesOnly: z.boolean().optional(),
   // when set in managed settings, only managed MCP allowlist applies (v2.1.51)
   allowManagedMcpServersOnly: z.boolean().optional(),
+  // Claude desktop app only: where the MCP allow and deny lists govern servers added in the app,
+  // "code" (default), "all" or "off"; any other value counts as "all"; read only from managed
+  // settings, and written alone in a higher managed source it makes that source lead (v2.1.329)
+  desktopMcpServersListScope: z.string().optional(),
   // when true (managed settings only), claude.ai cloud MCP connectors load alongside managed-mcp.json
   // instead of being suppressed by its exclusive-control lockdown (v2.1.149)
   allowAllClaudeAiMcps: z.boolean().optional(),
@@ -869,8 +885,19 @@ const baseSettingsSchema = z.object({
       // with ~, with a ".." segment, a trailing separator on a non-root, or white space at either
       // end (v2.1.317)
       workingDirectoriesAsGiven: z.array(z.string()).optional(),
+      // absolute folders or files that the three block*OutsideWorkingDirectories settings count as
+      // outside every working directory that holds them; read only from --settings (CCC's
+      // cli.settings) and host-sent settings, ignored in settings files. Ignores entries that are
+      // relative, start with ~, have a ".." segment, or have white space at either end; links in
+      // a path are not followed, and a listed path stays listed for the life of the process (v2.1.329)
+      workingDirectoriesExclude: z.array(z.string()).optional(),
     })
     .optional(),
+  // @internal maps an added folder (--add-dir) by its absolute path to the absolute path of the
+  // checkout whose .claude skills, commands, agents and plugin settings that folder reads instead
+  // of its own; read only from --settings (CCC's cli.settings) and host-sent settings, ignored in
+  // settings files (v2.1.329)
+  additionalDirectoryConfigRoots: z.record(z.string(), z.string()).optional(),
 
   statusLine: z
     .object({
@@ -1169,6 +1196,21 @@ const baseSettingsSchema = z.object({
   // when sooner than it would by itself; read only from --settings (CCC's cli.settings), and an
   // invalid value is ignored (v2.1.323)
   precomputeArmTokens: z.number().int().positive().optional(),
+  // @internal true lets a conversation compact at twice what is still in each request after a
+  // summary, where that is above its auto-compact threshold; read from the flag settings only,
+  // in Claude Desktop's Code tab (v2.1.327)
+  autoCompactRaisedForLoad: z.boolean().optional(),
+  // @internal the person's answer to Claude Desktop's offer of a lower auto-compact window:
+  // tokens is the window they chose or kept, at is when they answered (epoch ms); read from the
+  // flag settings only, in Claude Desktop's Code tab (v2.1.327)
+  autoCompactOfferAnswer: z
+    .object({
+      model: z.string().min(1).max(200),
+      choice: z.enum(["accept", "keep", "undo"]),
+      tokens: z.number().int().positive(),
+      at: z.number().int().positive(),
+    })
+    .optional(),
   // false stops compaction of a long conversation while the session is idle; true does not turn it on (v2.1.290)
   idleCompaction: z.boolean().optional(),
   autoScrollEnabled: z.boolean().optional(), // default: true

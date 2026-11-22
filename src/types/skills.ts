@@ -64,8 +64,8 @@ export interface SkillDefinition {
   effort?: "high" | "low" | "max" | "medium";
   /**
    * What the skill needs from the environment, such as a local tool, VPN, or server. Claude Code shows
-   * it to the model when the skill loads, only while the `tengu_expressive_island` flag is on, and
-   * ignores a value over its length limit.
+   * it to the model when the skill loads, only in sessions started from claude.ai chat
+   * (`CLAUDE_CODE_SESSION_ORIGIN=claude_ai_chat`), and ignores a value over its length limit.
    */
   compatibility?: string;
   /** Hook definitions scoped to this skill. */

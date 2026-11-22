@@ -15,13 +15,7 @@ import {
 } from "@/hooks/hook-generator";
 import type { ClaudeHookInput, HookEventName } from "@/types/hooks";
 import type { MCPServers } from "@/types/mcps";
-import { isMCPLayerDisabled } from "@/types/mcps";
-import { buildPlugins } from "@/config/builders/build-plugins";
-import { loadConfigFromLayers, mergeMCPs } from "@/config/layers";
-import { Context } from "@/context/Context";
-import { createMCPProxy } from "@/mcps/mcp-generator";
-import { loadCCCPluginsFromConfig } from "@/plugins";
-import { getPluginMCPs } from "@/plugins/registry";
+import type { Context } from "@/context/Context";
 import "@/hooks/builtin";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -237,7 +231,20 @@ const readStdin = async () => {
   });
 };
 
+// a launcher module that fails to load must end the process with status 1: claude code treats 1 as a non-blocking hook error and 2 as a blocking one, and main's handler would end a hook for a blocking event with status 2.
+const importLauncherModules = async <Modules>(load: () => Promise<Modules>) => {
+  try {
+    return await load();
+  } catch (error) {
+    console.error(error);
+    process.exit(1);
+  }
+};
+
 const loadCCCPlugins = async (context: Context) => {
+  const [{ buildPlugins }, { loadCCCPluginsFromConfig }] = await importLauncherModules(() =>
+    Promise.all([import("@/config/builders/build-plugins"), import("@/plugins")]),
+  );
   const pluginsConfig = await buildPlugins(context);
   const loadResult = await loadCCCPluginsFromConfig(context, pluginsConfig.ccc ?? {});
 
@@ -306,6 +313,12 @@ const loadHookRuntime = async (
     loadPlugins: boolean;
   },
 ) => {
+  const importsConfigHelpers = options.loadConfigHooks || options.loadPlugins;
+  if (importsConfigHelpers) {
+    // the config's hook files and the ccc plugins import these launcher modules through `@ccc/config/helpers`. loading them here first gives their load failure status 1; reached only through a config or plugin import below, the failure ends with main's status for that event (2 for a blocking event) or as a plugin load error.
+    await importLauncherModules(() => Promise.all([import("@/types/mcps"), import("@/mcps/mcp-generator")]));
+  }
+
   if (options.loadConfigHooks) {
     for (const href of discover("hooks")) {
       await import(href);
@@ -317,7 +330,8 @@ const loadHookRuntime = async (
   }
 
   const contextCwd = typeof input.cwd === "string" && input.cwd.length > 0 ? input.cwd : process.cwd();
-  const context = new Context(contextCwd);
+  const contextModule = await importLauncherModules(() => import("@/context/Context"));
+  const context = new contextModule.Context(contextCwd);
   await context.init();
   const loadedPlugins = await loadCCCPlugins(context);
   context.loadedPlugins = loadedPlugins;
@@ -467,7 +481,22 @@ const runHookBatch = async (payload: string) => {
 };
 
 const runMCP = async (mcpName: string) => {
-  const context = new Context(process.cwd());
+  const [
+    contextModule,
+    { loadConfigFromLayers, mergeMCPs },
+    { createMCPProxy },
+    { getPluginMCPs },
+    { isMCPLayerDisabled },
+  ] = await importLauncherModules(() =>
+    Promise.all([
+      import("@/context/Context"),
+      import("@/config/layers"),
+      import("@/mcps/mcp-generator"),
+      import("@/plugins/registry"),
+      import("@/types/mcps"),
+    ]),
+  );
+  const context = new contextModule.Context(process.cwd());
   await context.init();
 
   // load CCC plugins for their MCPs

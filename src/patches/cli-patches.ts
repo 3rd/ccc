@@ -157,20 +157,29 @@ const applyOne = (content: string, patch: RuntimePatch) => {
   return { content: result, isComplete, label };
 };
 
-const applyAll = (content: string, patches: RuntimePatch[]) => {
+const applyAll = (content: string, patchGroups: RuntimePatch[][], releaseIntermediates?: () => void) => {
   const applied: string[] = [];
   const missed: string[] = [];
   let result = content;
-  for (const patch of patches) {
-    const { content: next, isComplete, label } = applyOne(result, patch);
-    result = next;
-    (isComplete ? applied : missed).push(label);
+
+  for (const patches of patchGroups) {
+    for (const patch of patches) {
+      const { content: next, isComplete, label } = applyOne(result, patch);
+      result = next;
+      (isComplete ? applied : missed).push(label);
+      releaseIntermediates?.();
+    }
   }
+
   return { content: result, applied, missed };
 };
 
 // apply all built-in patches to CLI content
-export const applyBuiltInPatches = (content: string) => applyAll(content, builtInStringPatches);
+export const applyBuiltInPatches = (content: string) => applyAll(content, [builtInStringPatches]);
 
 // apply user-defined patches
-export const applyUserPatches = (content: string, patches: RuntimePatch[]) => applyAll(content, patches);
+export const applyUserPatches = (content: string, patches: RuntimePatch[]) => applyAll(content, [patches]);
+
+export const applyRuntimePatches = (content: string, userPatches: RuntimePatch[], releaseIntermediates: () => void) => {
+  return applyAll(content, [builtInStringPatches, userPatches], releaseIntermediates);
+};
