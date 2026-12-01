@@ -3,7 +3,7 @@ import * as fs from "fs";
 import { createRequire } from "node:module";
 import * as path from "path";
 import { log } from "@/utils/log";
-import { readCachedGraph, writeCachedGraphAtomic } from "./cache";
+import { readCachedGraph, recordGraphRequireAnchor, writeCachedGraphAtomic } from "./cache";
 import { resolveNativeBinary, type NativeInfo } from "./detect";
 import { materializeGraph } from "./graph-materialize";
 import { parseModuleGraph } from "./module-graph";
@@ -59,6 +59,8 @@ const extractCli = (info: NativeInfo): ResolvedCli => {
   const cachedGraph = readCachedGraph(info.version, info.binaryPath, PREAMBLE_VERSION);
   if (cachedGraph) {
     log.info("NATIVE", `using cached module graph for ${info.version}: ${cachedGraph.graphDir}`);
+    recordGraphRequireAnchor(cachedGraph.graphDir, modulePackageJsonPath);
+
     return {
       version: info.version,
       extractedCliPath: cachedGraph.entryPath,
@@ -84,6 +86,8 @@ const extractCli = (info: NativeInfo): ResolvedCli => {
   );
   const written = writeCachedGraphAtomic(info.version, files, manifest, info.binaryPath, PREAMBLE_VERSION);
   log.info("NATIVE", `cached module graph at ${written.graphDir}`);
+  recordGraphRequireAnchor(written.graphDir, modulePackageJsonPath);
+
   return {
     version: info.version,
     extractedCliPath: written.entryPath,

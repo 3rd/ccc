@@ -15,6 +15,7 @@ describe("applyBuiltInPatches", () => {
       "disable-find-grep-shadow",
       "builtin-plugin-hooks-in-memory",
       "dev-mods-after-host-bind",
+      "assume-bun-runtime",
     ]);
   });
 
@@ -28,10 +29,10 @@ describe("applyBuiltInPatches", () => {
 
   test("dev mods restore after the session host binds and stop when the session is disposed", async () => {
     const content = `let binding;const plugins={set(){}};const register=(value)=>{binding=value};const prepare=()=>{};
-const restore=()=>restored.push(binding.requireHost());const subscribe=()=>{};
-class Scope{host=null;connected=false;disposed=false;sessionBinding=this;sessionPlugins={};isThinClient=true;
+const restore=()=>restored.push(binding.requireHost());const subscribe=()=>{};const followBridge=(link)=>()=>link.isOn();
+class Scope{host=null;connected=false;disposed=false;stops=[];sessionBinding=this;sessionPlugins={};isThinClient=true;
 bindHost(host){this.host=host}
-requireHost(){if(this.host===null)throw Error("ReplSessionScope: used before its screen bound a host");return this.host}connect(){if(this.connected||this.disposed)return;if(this.connected=!0,prepare(),register(this.sessionBinding),plugins.set(this.sessionPlugins),restore(),subscribe(),!this.isThinClient)throw Error("unexpected client");}
+requireHost(){if(this.host===null)throw Error("ReplSessionScope: used before its screen bound a host");return this.host}connect(){if(this.connected||this.disposed)return;if(this.connected=!0,prepare(),register(this.sessionBinding),this.stops.push(followBridge({isOn:()=>{let h=this.connected;return{isOn:h,isReady:h&&!this.disposed}}})),plugins.set(this.sessionPlugins),restore(),subscribe(),!this.isThinClient)throw Error("unexpected client");}
 dispose(){this.disposed=true;this.connected=false}}
 globalThis.scope=new Scope();scope.connect();scope.connect();`;
     const next = applyBuiltInPatches(content);
@@ -49,18 +50,25 @@ globalThis.scope=new Scope();scope.connect();scope.connect();`;
     expect(closedRestores).toEqual([]);
   });
 
-  test("featureFlags win as server values over every class-based GrowthBook reader and the cache exemptions", async () => {
+  test("features gated on the Bun runtime stay on under Node", () => {
+    const content = `function og(){return process.versions?.bun!==void 0}function bEa(){if(!og())return"unsupported_runtime";return"available"}bEa()`;
+    const next = applyBuiltInPatches(content);
+
+    expect(runInNewContext(next.content, { process: { versions: { node: "24.0.0" } } })).toBe("available");
+  });
+
+  test("featureFlags win as server values over every class-based GrowthBook reader, including reads that skip overrides", async () => {
     const content = `const yl=(o,k)=>Object.hasOwn(o,k),exempt=new Set(["exempt"]);
 class GB{remote=new Map([["flag",1]]);getEnvironmentOverrides(){return null}
 getAllFeatures(){return Object.fromEntries(this.remote)}
-getFeatureValueWithSource(e,n,{ownAnswerOnly:o=!1}={}){let r=this.getEnvironmentOverrides();if(r&&yl(r,e))return{value:r[e],source:"override"};if(this.remote.has(e))return{value:this.remote.get(e),source:"payload"};if(exempt.has(e))return{value:n,source:"fallback"};return{value:n,source:"default"}}
+getFeatureValueWithSource(e,n,o,g){let r=o?.withoutOverrides?null:this.getEnvironmentOverrides();if(r&&yl(r,e))return{value:r[e],source:"override"};if(g&&!this.remote.has(e))return{value:n,source:"fallback"};if(this.remote.has(e))return{value:this.remote.get(e),source:"payload"};if(exempt.has(e))return{value:n,source:"fallback"};return{value:n,source:"default"}}
 async checkGateCachedOrBlocking(e){let r=this.getEnvironmentOverrides();if(r&&e in r)return Boolean(r[e]);return!1}
 async getFeatureValueBlocking(e,n){let r=this.getEnvironmentOverrides();if(r&&e in r)return r[e];return this.remote.get(e)??n}}
-const gb=new GB();Promise.all([gb.getFeatureValueWithSource("flag",0),gb.getFeatureValueWithSource("exempt",0).value,gb.checkGateCachedOrBlocking("gate"),gb.getFeatureValueBlocking("flag",0),gb.getAllFeatures()])`;
+const gb=new GB();Promise.all([gb.getFeatureValueWithSource("flag",0),gb.getFeatureValueWithSource("exempt",0,{withoutOverrides:!0}),gb.getFeatureValueWithSource("unserved",0,{withoutOverrides:!0},!0),gb.checkGateCachedOrBlocking("gate"),gb.getFeatureValueBlocking("flag",0),gb.getAllFeatures()])`;
     const next = applyBuiltInPatches(content);
 
     const values = await runInNewContext(next.content, {
-      globalThis: { __cccFeatureFlags: { flag: 7, exempt: 3, gate: true } },
+      globalThis: { __cccFeatureFlags: { flag: 7, exempt: 3, unserved: 5, gate: true } },
       process: { env: {} },
       Promise,
       Map,
@@ -69,7 +77,7 @@ const gb=new GB();Promise.all([gb.getFeatureValueWithSource("flag",0),gb.getFeat
     });
 
     expect(next.applied).toContain("growthbook-sync-flag-override");
-    expect(values).toEqual([{ value: 7, source: "payload" }, 3, true, 7, { flag: 7, exempt: 3, gate: true }]);
+    expect(values).toEqual([{ value: 7, source: "payload" }, { value: 3, source: "payload" }, { value: 5, source: "payload" }, true, 7, { flag: 7, exempt: 3, unserved: 5, gate: true }]);
   });
 
   test("reports misses when built-in replacements do not match", () => {
@@ -84,6 +92,7 @@ const gb=new GB();Promise.all([gb.getFeatureValueWithSource("flag",0),gb.getFeat
       "disable-find-grep-shadow",
       "builtin-plugin-hooks-in-memory",
       "dev-mods-after-host-bind",
+      "assume-bun-runtime",
     ]);
   });
 });

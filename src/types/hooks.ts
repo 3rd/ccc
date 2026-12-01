@@ -17,6 +17,7 @@ export type HookEventName =
   | "PostToolUseFailure"
   | "PreCompact"
   | "PreModelSwitch"
+  | "PreSkillShellCommand"
   | "PreToolUse"
   | "SessionEnd"
   | "SessionStart"
@@ -52,10 +53,13 @@ export type HookMatcherType =
   | "ExitPlanMode"
   | "ExitWorktree"
   | "FetchInboxMessage"
+  | "GitStatusCheck"
   | "Glob"
   | "Grep"
   | "LSP"
   | "manual"
+  | "McpTaskCheck"
+  | "McpTaskShowQuestion"
   | "memory_list"
   | "memory_read"
   | "Monitor"
@@ -67,6 +71,7 @@ export type HookMatcherType =
   | "PublishPlugin"
   | "PushNotification"
   | "Read"
+  | "ReadCloudSession"
   | "ReadWidgetContext"
   | "REPL"
   | "resume"
@@ -116,8 +121,8 @@ export interface HookCommand extends HookEnabledFlag {
   onFailure?: "continue" | "block";
   // permission rule syntax to filter when this hook runs, e.g. "Bash(git *)" (v2.1.85)
   // only evaluated for PreToolUse, PostToolUse, PostToolUseFailure,
-  // PermissionRequest, PermissionDenied; ignored (and hook skipped with a warning)
-  // for other events including PostToolBatch and UserPromptExpansion
+  // PermissionRequest, PermissionDenied, PreSkillShellCommand (v2.1.332); ignored (and hook
+  // skipped with a warning) for other events including PostToolBatch and UserPromptExpansion
   if?: string;
   // custom spinner status message while hook runs (v2.1.63)
   statusMessage?: string;
@@ -308,6 +313,26 @@ export interface UserPromptExpansionHookInput extends BaseHookInput {
   command_args: string;
   command_source?: string;
   prompt: string;
+}
+
+// fires once for each inline shell command that its permission check allows, while a skill or
+// custom command loads and before the command runs. in auto mode, a command the check would ask
+// about can go to Claude to run with the shell tool, and reaches PreToolUse instead. in other modes
+// such a command fails the load like a denied one and reaches neither event. the matcher tests
+// tool_name. prompt and agent handlers do not run on this event and block the command (v2.1.332)
+export interface PreSkillShellCommandHookInput extends BaseHookInput {
+  hook_event_name: "PreSkillShellCommand";
+  // shell tool that runs the command: Bash or PowerShell
+  tool_name: string;
+  // command as it would run, with arguments filled in
+  tool_input: { command: string };
+  // identifies this command; names no tool call in the transcript
+  tool_use_id: string;
+  command_name: string;
+  command_source?: string;
+  // user: typed, or sent by an SDK host; claude: the Skill tool, or a turn Claude scheduled;
+  // other: anything else, such as a subagent's preload or a channel message, or not known
+  invoked_by: "claude" | "other" | "user";
 }
 
 export interface SessionStartHookInput extends BaseHookInput {
@@ -653,6 +678,7 @@ export type ClaudeHookInput =
   | PostToolUseHookInput
   | PreCompactHookInput
   | PreModelSwitchHookInput
+  | PreSkillShellCommandHookInput
   | PreToolUseHookInput
   | SessionEndHookInput
   | SessionStartHookInput
@@ -763,6 +789,21 @@ export interface UserPromptExpansionHookResponse extends BaseHookResponse {
     additionalContext?: string;
     // when decision is "block", omit the original prompt from the block message (v2.1.238)
     suppressOriginalPrompt?: boolean;
+  };
+}
+
+export interface PreSkillShellCommandHookResponse extends BaseHookResponse {
+  // block keeps the command from running; reason also stands in for a missing permissionDecisionReason (v2.1.332)
+  decision?: "block";
+  reason?: string;
+  hookSpecificOutput?: {
+    hookEventName: "PreSkillShellCommand";
+    // allow adds nothing: the command runs unless a hook refuses it; deny, ask and defer all
+    // keep it from running (v2.1.332)
+    permissionDecision?: "allow" | "ask" | "defer" | "deny";
+    permissionDecisionReason?: string;
+    // never applied: any value keeps the command from running
+    updatedInput?: Record<string, unknown>;
   };
 }
 
@@ -950,6 +991,7 @@ export type HookResponse =
   | PostToolUseHookResponse
   | PreCompactHookResponse
   | PreModelSwitchHookResponse
+  | PreSkillShellCommandHookResponse
   | PreToolUseHookResponse
   | SessionEndHookResponse
   | SessionStartHookResponse
@@ -1038,6 +1080,10 @@ export interface HookEventMap {
   PreModelSwitch: {
     input: PreModelSwitchHookInput;
     response: PreModelSwitchHookResponse | void;
+  };
+  PreSkillShellCommand: {
+    input: PreSkillShellCommandHookInput;
+    response: PreSkillShellCommandHookResponse | void;
   };
   PreToolUse: {
     input: PreToolUseHookInput;

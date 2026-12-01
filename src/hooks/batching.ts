@@ -66,6 +66,9 @@ const getHookMatcherQuery = (input: ClaudeHookInput) => {
     case "PreCompact": {
       return input.trigger;
     }
+    case "PreSkillShellCommand": {
+      return input.tool_name;
+    }
     case "PreToolUse": {
       return input.tool_name;
     }

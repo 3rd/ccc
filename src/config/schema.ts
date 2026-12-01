@@ -375,6 +375,10 @@ const baseSettingsSchema = z.object({
   requiredMinimumVersion: z.string().optional(),
   // managed-policy startup gate: exit if the running version is above this maximum (v2.1.163)
   requiredMaximumVersion: z.string().optional(),
+  // Anthropic-run mirror that native installs and updates download releases from instead of
+  // downloads.claude.ai; any value other than https://claude.fedstart.com/claude-downloads stops
+  // installs and updates with an error; read only from managed settings (v2.1.331)
+  downloadsMirrorUrl: z.string().optional(),
 
   // per-skill description character cap in the skill listing sent to Claude (default: 1536) (v2.1.105)
   skillListingMaxDescChars: z.number().int().positive().optional(),
@@ -611,6 +615,15 @@ const baseSettingsSchema = z.object({
         .optional(),
     })
     .optional(),
+  // URL (https://, http:// or file://) of the signed model-catalog document read for sessions the
+  // model-selector service does not serve, such as ones without a claude.ai login; defaults to the
+  // hosted document; honored only from managed settings, which override
+  // CLAUDE_CODE_MODEL_CATALOG_URL (v2.1.331)
+  modelCatalogUrl: z.string().optional(),
+  // PEM RSA public key (SubjectPublicKeyInfo, at least 2048 bits) accepted, besides the built-in
+  // keys, as the signer of a self-hosted modelCatalogUrl document set in the same managed
+  // settings; a value that is not such a key disables the self-hosted source (v2.1.331)
+  modelCatalogPublicKey: z.string().optional(),
   // glob patterns of CLAUDE.md files to exclude from loading (v2.1.51)
   claudeMdExcludes: z.array(z.string()).optional(),
   // CLAUDE.md-style instructions injected as organization-managed memory

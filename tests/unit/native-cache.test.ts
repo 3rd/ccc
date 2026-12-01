@@ -8,7 +8,9 @@ import {
   publishGraphDir,
   pruneOldVersions,
   readCachedGraph,
+  recordGraphRequireAnchor,
 } from "@/native/cache";
+import { GRAPH_REQUIRE_ANCHOR_FILE_NAME } from "@/native/constants";
 
 const originalCacheHome = process.env.XDG_CACHE_HOME;
 const tempDirs: string[] = [];
@@ -74,6 +76,20 @@ describe("readCachedGraph", () => {
     expect(readCachedGraph("9.9.9", binaryPath, "p1")).not.toBeNull();
 
     expect(fs.statSync(versionDir).mtimeMs).toBeGreaterThan(aged.getTime() + 1000);
+  });
+});
+
+describe("recordGraphRequireAnchor", () => {
+  test("replaces a path recorded by another launcher checkout", () => {
+    const graphDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccc-native-cache-anchor-"));
+    tempDirs.push(graphDir);
+    recordGraphRequireAnchor(graphDir, "/checkouts/first/node_modules/@anthropic-ai/claude-code/package.json");
+
+    recordGraphRequireAnchor(graphDir, "/checkouts/second/node_modules/@anthropic-ai/claude-code/package.json");
+
+    expect(fs.readFileSync(path.join(graphDir, GRAPH_REQUIRE_ANCHOR_FILE_NAME), "utf8")).toBe(
+      "/checkouts/second/node_modules/@anthropic-ai/claude-code/package.json",
+    );
   });
 });
 

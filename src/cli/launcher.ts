@@ -60,6 +60,7 @@ const writeRuntimePayload = (runtimePayload: RuntimeHostPayload) => {
 
 type CachedPreparationOptions = {
   key: string;
+  env: Record<string, string>;
   instanceId: string;
   startup: StartupLogger;
   startupMessagesEnabled: boolean;
@@ -71,7 +72,7 @@ type CachedPreparationOptions = {
  * preparation has to run instead.
  */
 const runCachedPreparation = async (options: CachedPreparationOptions) => {
-  const { key, instanceId, startup, startupMessagesEnabled } = options;
+  const { key, env, instanceId, startup, startupMessagesEnabled } = options;
   const reuseTask = startup.start("Reuse cached preparation");
   const preparationCache = await import("./preparation-cache");
   const { tracePreparationCache } = preparationCache;
@@ -88,7 +89,7 @@ const runCachedPreparation = async (options: CachedPreparationOptions) => {
   const changedDependency = preparationCache.findChangedDependency(entry);
   if (changedDependency !== undefined) return miss(`changed path=${changedDependency}`);
 
-  const prepared = preparationCache.instantiatePreparation(entry, process.env, instanceId);
+  const prepared = preparationCache.instantiatePreparation(entry, env, instanceId);
   if (!prepared) return miss("fill");
   if (!fs.existsSync(prepared.importPath)) return miss("patched-graph-missing");
 
@@ -112,6 +113,14 @@ const runCachedPreparation = async (options: CachedPreparationOptions) => {
 
     return file;
   });
+
+  const [entryPath] = prepared.claudeArgv;
+  const wrapperPackageJsonPath = prepared.environment.CCC_CLAUDE_WRAPPER_PKG_JSON;
+  const hasAnchorInputs = entryPath !== undefined && wrapperPackageJsonPath !== undefined;
+  if (!hasAnchorInputs) return miss("require-anchor");
+
+  const { findGraphDirOfEntry, recordGraphRequireAnchor } = await import("@/native/cache");
+  recordGraphRequireAnchor(findGraphDirOfEntry(entryPath), wrapperPackageJsonPath);
 
   log.init(process.cwd(), instanceId);
   preparationCache.markPreparationCacheUsed(key);
@@ -253,15 +262,13 @@ const run = async () => {
     !isPrintMode &&
     !isSessionToolCatalogMode() &&
     !DIAGNOSTIC_FLAGS.some((flag) => process.argv.includes(flag));
-  const incomingEnv = Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
+  const incomingEnv = preparationCache.readCacheLaunchEnv(process.env);
   const preparationKey =
     isCacheEligible ?
       preparationCache.computePreparationKey({
         argv: process.argv.slice(2),
         cwd: process.cwd(),
-        env: process.env,
+        env: incomingEnv,
         launcherDirectory: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".."),
       })
     : undefined;
@@ -272,7 +279,7 @@ const run = async () => {
 
     // the cache only speeds up the full preparation, so any failure while reusing it falls back to that
     try {
-      cachedPayload = await runCachedPreparation({ key: preparationKey, instanceId, startup, startupMessagesEnabled });
+      cachedPayload = await runCachedPreparation({ key: preparationKey, env: incomingEnv, instanceId, startup, startupMessagesEnabled });
     } catch (error) {
       preparationCache.tracePreparationCache("miss", `reason=error ${error instanceof Error ? error.message : error}`);
     }

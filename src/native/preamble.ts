@@ -2,10 +2,11 @@ import { parse } from "acorn";
 import { createHash } from "crypto";
 import { BUN_ANT_ADDON_ENV } from "./bun-ant";
 import { CELL_SEGMENTER_SHIM } from "./cell-segmenter-shim";
-import { NATIVE_BUNFS_ROOT_PREFIX } from "./constants";
+import { GRAPH_REQUIRE_ANCHOR_FILE_NAME, NATIVE_BUNFS_ROOT_PREFIX } from "./constants";
 import { REPL_TRANSPILER_SHIM } from "./repl-transpiler-shim";
 
 const PREAMBLE = [
+  'import { existsSync as __cccExistsSync, readFileSync as __cccReadFileSync } from "fs";',
   'import { createRequire } from "module";',
   'import { fileURLToPath } from "url";',
   'import { dirname } from "path";',
@@ -61,12 +62,60 @@ const PREAMBLE = [
   "  return __cccNodeFetch(input, { ...rest, dispatcher });",
   "}",
   "",
+  "// bun's fetch takes decompress: false and returns the body as the server encoded it; claude code then decodes",
+  "// it by the content-encoding header under its own size limit. node's fetch ignores the option and always decodes",
+  "// but keeps the header, so callers such as plugin downloads would decode the body a second time and fail. the",
+  "// response therefore loses content-encoding and content-length once node has decoded it. zstd leaves the",
+  "// request's accept-encoding because node's fetch decodes it only since undici 7.11, after the first node 24 releases.",
+  "const __cccAcceptEncodingWithoutZstd = (headersInit) => {",
+  "  const headers = new Headers(headersInit);",
+  '  const codings = (headers.get("accept-encoding") ?? "").split(",").map((coding) => coding.trim()).filter(Boolean);',
+  '  const keptCodings = codings.filter((coding) => coding.split(";")[0].trim().toLowerCase() !== "zstd");',
+  "  if (keptCodings.length === codings.length) return headersInit;",
+  "",
+  '  headers.set("accept-encoding", keptCodings.length === 0 ? "identity" : keptCodings.join(", "));',
+  "",
+  "  return headers;",
+  "};",
+  "const __cccResponseWithoutContentCoding = (response) => {",
+  '  const codings = (response.headers.get("content-encoding") ?? "").split(",").map((coding) => coding.trim().toLowerCase());',
+  '  if (codings.every((coding) => coding === "" || coding === "identity")) return response;',
+  "",
+  "  const headers = new Headers(response.headers);",
+  '  headers.delete("content-encoding");',
+  '  headers.delete("content-length");',
+  "  // the Response constructor rejects a status outside 200-599, which node's fetch can return with a body.",
+  "  // node already hands back a null body for the null-body statuses the constructor also rejects.",
+  "  const { status } = response;",
+  "  const isConstructibleStatus = status >= 200 && status <= 599;",
+  "  const decoded = new Response(response.body, { status: isConstructibleStatus ? status : 200, statusText: response.statusText, headers });",
+  "  const keptProperties = {",
+  "    url: response.url,",
+  "    redirected: response.redirected,",
+  "    type: response.type,",
+  "    ...(!isConstructibleStatus && { status, ok: response.ok }),",
+  "  };",
+  "  for (const [name, value] of Object.entries(keptProperties)) {",
+  "    Object.defineProperty(decoded, name, { value });",
+  "  }",
+  "",
+  "  return decoded;",
+  "};",
+  "const __cccDecodedFetch = async (input, init) => {",
+  "  if (init?.decompress !== false) return __cccRoutedFetch(input, init);",
+  "",
+  "  const { decompress, ...rest } = init;",
+  "  const response = await __cccRoutedFetch(input, { ...rest, headers: __cccAcceptEncodingWithoutZstd(rest.headers) });",
+  "",
+  "  return __cccResponseWithoutContentCoding(response);",
+  "};",
+  "",
   '// bun\'s fetch takes compress: "gzip" | { encoding: "gzip", level } and encodes the request body;',
   "// node's fetch ignores the option. installed before the net-intercept anchor below so wrappers",
   "// placed there capture this fetch and still see the plain body.",
   "const __cccGzip = promisify(gzip);",
   "globalThis.fetch = async function fetch(input, init) {",
-  "  if (init?.compress == null) return __cccRoutedFetch(input, init);",
+  "  if (init?.compress == null) return __cccDecodedFetch(input, init);",
   "  const { compress, ...rest } = init;",
   '  const encoding = typeof compress === "string" ? compress : compress.encoding;',
   '  if (encoding !== "gzip") throw new TypeError(`fetch compress: unsupported encoding ${encoding}`);',
@@ -78,17 +127,41 @@ const PREAMBLE = [
   '  headers.set("content-encoding", "gzip");',
   '  headers.delete("content-length");',
   '  const level = typeof compress === "object" ? compress.level : undefined;',
-  "  return __cccRoutedFetch(input, { ...rest, headers, body: await __cccGzip(Buffer.from(body), level === undefined ? {} : { level }) });",
+  "  return __cccDecodedFetch(input, { ...rest, headers, body: await __cccGzip(Buffer.from(body), level === undefined ? {} : { level }) });",
   "};",
   "",
   "// The cached cli.mjs lives under ~/.cache/ccc/... which has NO node_modules chain to the",
   "// launcher's deps (yaml, undici, ajv, etc.). Anchor require() on the wrapper's",
   "// package.json so fallback paths find their modules.",
-  "const __requireAnchor = process.env.CCC_CLAUDE_WRAPPER_PKG_JSON || import.meta.url;",
+  "// a child process the bundle starts with a replaced environment, such as its --check-against-schema",
+  "// mode, has no CCC_CLAUDE_WRAPPER_PKG_JSON: it takes the path the launcher recorded in the graph folder, next to root/.",
+  `const __cccRecordedRequireAnchor = new URL("../${GRAPH_REQUIRE_ANCHOR_FILE_NAME}", import.meta.url);`,
+  "const __requireAnchor = process.env.CCC_CLAUDE_WRAPPER_PKG_JSON ||",
+  '  (__cccExistsSync(__cccRecordedRequireAnchor) ? __cccReadFileSync(__cccRecordedRequireAnchor, "utf8") : import.meta.url);',
   "const __baseRequire = createRequire(__requireAnchor);",
+  "",
+  "// bun:jsc's two collectors, served by V8's gc function, which exists only in a context created while",
+  "// --expose-gc is on. the flag goes back off at once: left on, every later vm context, the Code Mode and",
+  "// workflow sandboxes included, would get a gc global. gc runs a full collection only when called with no",
+  "// argument; an explicit undefined gets a minor one. the module's other members read JavaScriptCore",
+  "// internals V8 does not have and stay absent: the bytecode statistics reader calls its member only when",
+  "// it exists, so a stub would be reported as real numbers.",
+  "let __cccV8Gc;",
+  "function __cccCollect(...gcArguments) {",
+  '  const v8 = __baseRequire("v8");',
+  "  if (__cccV8Gc === undefined) {",
+  '    v8.setFlagsFromString("--expose-gc");',
+  '    __cccV8Gc = __baseRequire("vm").runInNewContext("gc");',
+  '    v8.setFlagsFromString("--no-expose-gc");',
+  "  }",
+  "  __cccV8Gc(...gcArguments);",
+  "  return v8.getHeapStatistics().used_heap_size;",
+  "}",
+  'const __cccBunJsc = { fullGC: () => __cccCollect(), edenGC: () => __cccCollect({ type: "minor" }) };',
   "",
   "// bun ships node-fetch + ws as builtins; node does not. shim at require-time only.",
   "function __require(specifier) {",
+  '  if (specifier === "bun:jsc") return __cccBunJsc;',
   '  if (specifier === "node-fetch") {',
   "    const fetchFn = globalThis.fetch;",
   "    return Object.assign(fetchFn, {",
@@ -416,19 +489,6 @@ const PREAMBLE = [
   "  }",
   "  return null;",
   "}",
-  "function __cccJsonlParseChunk(chunk) {",
-  '  const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");',
-  "  const values = [];",
-  "  let read = 0;",
-  "  for (const part of text.split(/(?<=\\n)/)) {",
-  '    if (!part.endsWith("\\n")) break;',
-  "    read += part.length;",
-  "    const line = part.trim();",
-  "    if (!line) continue;",
-  "    try { values.push(JSON.parse(line)); } catch (error) { return { values, read, error, done: false }; }",
-  "  }",
-  "  return { values, read, done: read >= text.length };",
-  "}",
   "// bun file shim (path- or fd-backed); read surface is the commonly used subset.",
   "// _openForWriteSync exists for bun spawn stdio redirection (the ptyHost stderr",
   "// breadcrumb passes a bun file handle as a stdio target); append mode so respawn",
@@ -633,9 +693,12 @@ const PREAMBLE = [
   "// NOTE: WebView is deliberately NOT shimmed. The bundle guards it with",
   '// `typeof Bun<"u"&&"WebView"in Bun` before calling WebView.closeAll(); absence is',
   "// the correct answer (no native webview under node) and a stub would get called.",
+  "// shrink is absent too: its one caller, the start-up memory release, returns first unless",
+  "// isStandaloneExecutable is true, which stays false here.",
+  "// diff is absent too: the text diff (2.1.333) reads it once per call and uses its own",
+  "// JavaScript implementation when it is missing.",
   "const __cccBun = {",
   '  YAML: __require("yaml"),',
-  "  JSONL: { parseChunk: __cccJsonlParseChunk },",
   "  embeddedFiles: [],",
   '  version: "0.0.0-ccc-node-shim",',
   "  isStandaloneExecutable: false,",
@@ -753,11 +816,12 @@ const GLOBAL_THIS_BUN_RE = /\bglobalThis\.Bun\b/g;
 // Identity of the materialized layout itself: which files are emitted and
 // which of them the patch pipeline may rewrite. It feeds PREAMBLE_VERSION, so
 // changing the layout invalidates every cached graph.
-export const GRAPH_LAYOUT_VERSION = "graph-layout-4:utf16-assets-transcoded";
+export const GRAPH_LAYOUT_VERSION = "graph-layout-5:bun-jsc-shim-and-require-anchor";
 
 export const GRAPH_PREAMBLE_MODULE_NAME = "__ccc_preamble.mjs";
 export const GRAPH_WS_SHIM_NAME = "__ccc_ws.mjs";
 export const GRAPH_NODE_FETCH_SHIM_NAME = "__ccc_node_fetch.mjs";
+export const GRAPH_BUN_JSC_SHIM_NAME = "__ccc_bun_jsc.mjs";
 
 // appended to the shared PREAMBLE text to form the graph preamble module.
 // `__cccBun` and `__require` are in scope from the PREAMBLE body above it.
@@ -860,6 +924,7 @@ const GRAPH_PREAMBLE_EXTRAS = [
   "};",
   '__cccBun.__wsImpl = () => __require("ws");',
   '__cccBun.__nodeFetchImpl = () => __require("node-fetch");',
+  '__cccBun.__bunJscImpl = () => __require("bun:jsc");',
   "",
 ].join("\n");
 
@@ -876,6 +941,7 @@ export const buildGraphPreambleModule = (textFileNames: readonly string[]) =>
 const GRAPH_PREAMBLE_IMPORT = `import "${NATIVE_BUNFS_ROOT_PREFIX}${GRAPH_PREAMBLE_MODULE_NAME}";`;
 const GRAPH_WS_SHIM_SPECIFIER = `${NATIVE_BUNFS_ROOT_PREFIX}${GRAPH_WS_SHIM_NAME}`;
 const GRAPH_NODE_FETCH_SHIM_SPECIFIER = `${NATIVE_BUNFS_ROOT_PREFIX}${GRAPH_NODE_FETCH_SHIM_NAME}`;
+const GRAPH_BUN_JSC_SHIM_SPECIFIER = `${NATIVE_BUNFS_ROOT_PREFIX}${GRAPH_BUN_JSC_SHIM_NAME}`;
 
 export const buildGraphWsShimModule = () =>
   [
@@ -896,11 +962,21 @@ export const buildGraphNodeFetchShimModule = () =>
     "",
   ].join("\n");
 
+export const buildGraphBunJscShimModule = () => {
+  return `${GRAPH_PREAMBLE_IMPORT}
+const impl = globalThis.__cccBun.__bunJscImpl();
+export default impl;
+export const fullGC = impl.fullGC;
+export const edenGC = impl.edenGC;
+`;
+};
+
 const IMPORT_META_REQUIRE_RE = /\bimport\.meta\.require\b/g;
 const WS_IMPORT_RE = /(\bfrom\s*)"ws"/g;
 const WS_DYNAMIC_IMPORT_RE = /\bimport\(\s*"ws"\s*\)/g;
 const NODE_FETCH_IMPORT_RE = /(\bfrom\s*)"node-fetch"/g;
 const NODE_FETCH_DYNAMIC_IMPORT_RE = /\bimport\(\s*"node-fetch"\s*\)/g;
+const BUN_JSC_DYNAMIC_IMPORT_RE = /\bimport\(\s*"bun:jsc"\s*\)/g;
 
 const buildStringWidthReplacement = (fn: string, value: string) =>
   `function ${fn}(${value}){return globalThis.__cccBun.stringWidth(${value})}`;
@@ -1018,6 +1094,7 @@ export const rewriteGraphModuleForNode = (raw: string, bunfsSpecifier: string): 
   src = src.replace(WS_DYNAMIC_IMPORT_RE, () => `import("${GRAPH_WS_SHIM_SPECIFIER}")`);
   src = src.replace(NODE_FETCH_IMPORT_RE, (_match, from: string) => `${from}"${GRAPH_NODE_FETCH_SHIM_SPECIFIER}"`);
   src = src.replace(NODE_FETCH_DYNAMIC_IMPORT_RE, () => `import("${GRAPH_NODE_FETCH_SHIM_SPECIFIER}")`);
+  src = src.replace(BUN_JSC_DYNAMIC_IMPORT_RE, () => `import("${GRAPH_BUN_JSC_SHIM_SPECIFIER}")`);
   src = src.replace(BUN_DOT_RE, "__cccBun.");
   src = src.replace(GLOBAL_THIS_BUN_RE, "globalThis.__cccBun");
 
@@ -1047,14 +1124,17 @@ export const PREAMBLE_VERSION = createHash("sha256")
   .update(buildGraphPreambleModule([]))
   .update(buildGraphWsShimModule())
   .update(buildGraphNodeFetchShimModule())
+  .update(buildGraphBunJscShimModule())
   .update(String(IMPORT_META_REQUIRE_RE))
   .update(String(WS_IMPORT_RE))
   .update(String(WS_DYNAMIC_IMPORT_RE))
   .update(String(NODE_FETCH_IMPORT_RE))
   .update(String(NODE_FETCH_DYNAMIC_IMPORT_RE))
+  .update(String(BUN_JSC_DYNAMIC_IMPORT_RE))
   .update(GRAPH_PREAMBLE_IMPORT)
   .update(GRAPH_WS_SHIM_SPECIFIER)
   .update(GRAPH_NODE_FETCH_SHIM_SPECIFIER)
+  .update(GRAPH_BUN_JSC_SHIM_SPECIFIER)
   .update(GRAPH_LAYOUT_VERSION)
   .update(buildStringWidthReplacement("$", "_"))
   .digest("hex")

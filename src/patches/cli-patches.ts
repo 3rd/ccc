@@ -15,7 +15,7 @@ const GROWTHBOOK_OVERRIDE_METHODS = [
   { head: "getEnvironmentOverrides(){", nativeName: "__cccNativeEnvironmentOverrides" },
   { head: "getAllFeatures(){", nativeName: "__cccNativeAllFeatures" },
 ];
-const GROWTHBOOK_SOURCE_READER_RE = /getFeatureValueWithSource\(([\w$]+),[\w$]+(?:,\{[^{}()]*\}=\{\})?\)\{/g;
+const GROWTHBOOK_SOURCE_READER_RE = /getFeatureValueWithSource\(([\w$]+),[\w$]+,[\w$]+,[\w$]+\)\{/g;
 
 const logFeatureFlagOverride = (key: string, value: string) =>
   `if(process.env.CCC_DEBUG_FEATURE_FLAGS)console.error("[ccc] featureFlag "+String(${key})+" -> "+JSON.stringify(${value}));`;
@@ -76,11 +76,11 @@ const disableFindGrepShadow: RuntimePatch = {
   name: "disable-find-grep-shadow",
   fn: (content) => {
     const re =
-      /function ([\w$]+)\(\){if\(![\w$]+\(\)\)return null;return\["unalias find 2>\/dev\/null \|\| true","unalias grep 2>\/dev\/null \|\| true"/;
+      /function ([\w$]+)\(\){if\(![\w$]+\(\)\)return null;((?:let [\w$]+=[\w$]+\(\);)?)return\["unalias find 2>\/dev\/null \|\| true","unalias grep 2>\/dev\/null \|\| true"/;
     return content.replace(
       re,
-      (_match, fn) =>
-        `function ${fn}(){return null;}function ${fn}_cccUnused(){return["unalias find 2>/dev/null || true","unalias grep 2>/dev/null || true"`,
+      (_match, fn, setup) =>
+        `function ${fn}(){return null;}function ${fn}_cccUnused(){${setup}return["unalias find 2>/dev/null || true","unalias grep 2>/dev/null || true"`,
     );
   },
 };
@@ -102,12 +102,24 @@ const devModsAfterHostBind: RuntimePatch = {
   name: "dev-mods-after-host-bind",
   fn: (content) => {
     const re =
-      /(requireHost\(\)\{if\(this\.host===null\)throw Error\("ReplSessionScope: used before its screen bound a host"\);return this\.host\}connect\(\)\{if\(this\.connected\|\|this\.disposed\)return;if\(this\.connected=!0,(?:[\w$]+\(\),)?[\w$]+\(this\.sessionBinding\),[\w$]+\.set\(this\.sessionPlugins\),)([\w$]+)\(\),/;
+      /(connect\(\)\{if\(this\.connected\|\|this\.disposed\)return;if\(this\.connected=!0,(?:[\w$]+\(\),)?[\w$]+\(this\.sessionBinding\),(?:this\.stops\.push\([^]{0,600}?\),)?[\w$]+\.set\(this\.sessionPlugins\),)([\w$]+)\(\),/;
     return content.replace(
       re,
       (_match, prefix, restore) =>
         `${prefix}queueMicrotask(()=>{if(this.connected&&!this.disposed)${restore}()}),`,
     );
+  },
+};
+
+// claude code's is-bun helper reads process.versions.bun, which node leaves unset. it picks the bun
+// branch of callers such as code mode's engine check, workflows, request-body gzip, the unix-socket
+// transport and fetches that decode their own body. 2.1.332 compiled the helper to a constant true;
+// without this patch code mode, workflows and request gzip turn off under CCC.
+const assumeBunRuntime: RuntimePatch = {
+  name: "assume-bun-runtime",
+  fn: (content) => {
+    const re = /function ([\w$]+)\(\)\{return process\.versions\?\.bun!==void 0\}/;
+    return content.replace(re, (_match, helper) => `function ${helper}(){return!0}`);
   },
 };
 
@@ -120,6 +132,7 @@ const builtInStringPatches: RuntimePatch[] = [
   disableFindGrepShadow,
   builtinPluginHooksInMemory,
   devModsAfterHostBind,
+  assumeBunRuntime,
 ];
 
 const labelFor = (patch: RuntimePatch) =>

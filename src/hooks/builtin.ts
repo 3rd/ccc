@@ -132,6 +132,13 @@ const builtins: BuiltinCommands = {
     batchable: true,
     handler: eventRecorder.record,
   }),
+  PreSkillShellCommand: createHook({
+    event: "PreSkillShellCommand",
+    id: "builtin-recorder",
+    source: "builtin",
+    batchable: true,
+    handler: eventRecorder.record,
+  }),
   PreToolUse: createHook({
     event: "PreToolUse",
     id: "builtin-recorder",

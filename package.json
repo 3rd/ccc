@@ -27,7 +27,7 @@
     "typescript": "^5.9.2"
   },
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.330",
+    "@anthropic-ai/claude-code": "2.1.333",
     "acorn": "8.18.0",
     "dotenv": "^17.3.1",
     "esbuild": "^0.28.0",

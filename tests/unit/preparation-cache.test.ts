@@ -8,6 +8,7 @@ import {
   findChangedDependency,
   instantiatePreparation,
   type PreparationToCache,
+  readCacheLaunchEnv,
 } from "@/cli/preparation-cache";
 import type { RuntimeHostPayload } from "@/cli/runtime-host";
 
@@ -111,6 +112,20 @@ describe("preparation cache entries", () => {
 
     expect(reused?.environment).toEqual(expected.environment);
     expect(reused?.virtualFileSystem.files[1]).toEqual(expected.virtualFileSystem.files[1]);
+  });
+
+  test("caches a launch whose OAuth token comes from the private env file and fills it in from that file on reuse", () => {
+    const privateEnvPath = path.join(makeTempDir("ccc-preparation-private-env-"), ".env");
+    fs.writeFileSync(privateEnvPath, `CLAUDE_CODE_OAUTH_TOKEN=${OAUTH_TOKEN}\n`);
+    const startEnv = { HOME: "/home/example", PATH: "/usr/bin", CCC_PRESEEDED_INSTANCE_ID: BUILD_INSTANCE_ID, CCC_PRIVATE_ENV_FILE: privateEnvPath };
+    const payload = buildPayload({ ...startEnv, CLAUDE_CODE_OAUTH_TOKEN: OAUTH_TOKEN }, BUILD_INSTANCE_ID);
+    const entry = createEntry(preparationFor({ incomingEnv: readCacheLaunchEnv(startEnv), payload }));
+    expect(JSON.stringify(entry)).not.toContain(OAUTH_TOKEN);
+
+    const nextInstanceId = "b0e4e8f1-5a2c-4d18-9b21-6a7cdeadbeef";
+    const nextEnv = readCacheLaunchEnv({ ...startEnv, CCC_PRESEEDED_INSTANCE_ID: nextInstanceId });
+
+    expect(instantiatePreparation(entry, nextEnv, nextInstanceId)?.environment.CLAUDE_CODE_OAUTH_TOKEN).toBe(OAUTH_TOKEN);
   });
 
   test("is not created when the preparation embeds a secret it cannot keep out of the entry", () => {

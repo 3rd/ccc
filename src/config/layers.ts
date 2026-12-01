@@ -48,6 +48,15 @@ const stripHookEnabled = <T extends { enabled?: boolean }>(entry: T): Omit<T, "e
   return rest;
 };
 
+// createHook entries build their command when read and keep their batching and source metadata in a WeakMap keyed by the entry.
+// a copy fixes the command before the settings builder records the hook's source and loses that metadata, so every config hook
+// would run in a process of its own that also loads every plugin.
+const stripHookEntryEnabled = (entry: HookEntry) => {
+  if (!("enabled" in entry)) return entry;
+
+  return stripHookEnabled(entry) as HookEntry;
+};
+
 /**
  * Drop the `enabled: false` entries from a HookDefinition, strip the flag from
  * survivors, and return `null` if the definition has no surviving entries (or
@@ -56,9 +65,9 @@ const stripHookEnabled = <T extends { enabled?: boolean }>(entry: T): Omit<T, "e
  */
 export const normalizeHookDefinition = (def: HookDefinition): HookDefinition | null => {
   if (def.enabled === false) return null;
-  const enabledHooks = def.hooks.filter((h) => h.enabled !== false).map(stripHookEnabled);
+  const enabledHooks = def.hooks.filter((h) => h.enabled !== false).map(stripHookEntryEnabled);
   if (enabledHooks.length === 0) return null;
-  return { ...stripHookEnabled(def), hooks: enabledHooks as HookEntry[] };
+  return { ...stripHookEnabled(def), hooks: enabledHooks };
 };
 
 /**

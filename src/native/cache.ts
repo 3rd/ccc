@@ -4,7 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { resolveCccCacheRoot } from "@/utils/cache-directory";
 import { log } from "@/utils/log";
-import { NATIVE_BUNFS_ROOT_PREFIX } from "./constants";
+import { GRAPH_REQUIRE_ANCHOR_FILE_NAME, NATIVE_BUNFS_ROOT_PREFIX } from "./constants";
 
 const GRAPH_DIR_NAME = "graph";
 const GRAPH_META_FILE_NAME = "graph.meta.json";
@@ -154,6 +154,38 @@ export const readCachedGraph = (
   touchForPruneGrace(getVersionCacheDir(version));
   return { graphDir, entryPath, manifest };
 };
+
+// the graph's preamble resolves the launcher's packages from this path in a child process that
+// starts without CCC_CLAUDE_WRAPPER_PKG_JSON. a cache hit from another launcher checkout carries
+// that checkout's path, so every launch, including one that reuses a cached preparation, must
+// compare and replace it. a failed write only logs a warning, which shows only with DEBUG set: such a
+// child then resolves from the path already recorded, which fails once that checkout is gone, or, when
+// none was recorded, from the graph's own folder, which fails at once.
+export const recordGraphRequireAnchor = (graphDir: string, wrapperPackageJsonPath: string) => {
+  const anchorPath = path.join(graphDir, GRAPH_REQUIRE_ANCHOR_FILE_NAME);
+  const isAnchorCurrent = fs.existsSync(anchorPath) && fs.readFileSync(anchorPath, "utf8") === wrapperPackageJsonPath;
+  if (isAnchorCurrent) return;
+
+  // staged beside the graph folder: copying a patched graph lists that folder, and a staging file renamed away
+  // during that copy would fail it
+  const stagingPath = path.join(
+    path.dirname(graphDir),
+    `${GRAPH_REQUIRE_ANCHOR_FILE_NAME}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`,
+  );
+
+  try {
+    fs.writeFileSync(stagingPath, wrapperPackageJsonPath);
+    fs.renameSync(stagingPath, anchorPath);
+  } catch (error) {
+    fs.rmSync(stagingPath, { force: true });
+    const reason = error instanceof Error ? error.message : String(error);
+    log.warn("NATIVE", `require anchor not recorded in ${graphDir}: ${reason}`);
+  }
+};
+
+// materializeGraph writes the entry module directly into the graph's root folder; other modules, such as the hooks
+// worker, can sit deeper
+export const findGraphDirOfEntry = (entryPath: string) => path.dirname(path.dirname(entryPath));
 
 /** marks a cache dir as recently used so prune's grace period protects it (best-effort) */
 export const touchForPruneGrace = (dir: string) => {

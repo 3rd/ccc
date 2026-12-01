@@ -1,14 +1,16 @@
 import { parse } from "acorn";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createContext, Script } from "node:vm";
 import { z } from "zod/v4";
+import { recordGraphRequireAnchor } from "@/native/cache";
 import {
   buildGraphPreambleModule,
+  GRAPH_BUN_JSC_SHIM_NAME,
   GRAPH_NODE_FETCH_SHIM_NAME,
   GRAPH_PREAMBLE_MODULE_NAME,
   GRAPH_WS_SHIM_NAME,
@@ -87,6 +89,12 @@ describe("rewriteGraphModuleForNode", () => {
     expect(rewritten).toContain(`const lazyFetch = await import("/$bunfs/root/${GRAPH_NODE_FETCH_SHIM_NAME}");`);
     expect(rewritten).not.toContain('"ws"');
     expect(rewritten).not.toContain('"node-fetch"');
+  });
+
+  test("redirects a dynamic bun:jsc import to its shim module", () => {
+    const rewritten = rewrite('try { (await import("bun:jsc")).edenGC(); } catch {}');
+
+    expect(rewritten).toContain(`(await import("/$bunfs/root/${GRAPH_BUN_JSC_SHIM_NAME}")).edenGC();`);
   });
 });
 
@@ -436,6 +444,66 @@ console.log("ok");
     }
   });
 
+  test("finds the launcher's packages from the path recorded in the graph folder when the environment was replaced", () => {
+    const directory = mkdtempSync(join(tmpdir(), "ccc-preamble-anchor-"));
+
+    try {
+      const graphDir = join(directory, "graph");
+      const scriptPath = join(graphDir, "root", "preamble.mjs");
+      mkdirSync(join(graphDir, "root"), { recursive: true });
+      recordGraphRequireAnchor(graphDir, fileURLToPath(new URL("../../package.json", import.meta.url)));
+      writeFileSync(scriptPath, `${buildGraphPreambleModule([])}
+console.log(__cccBun.YAML.parse("answer: 42").answer);
+`);
+      const result = spawnSync("node", [scriptPath], {
+        cwd: "/",
+        env: { PATH: process.env.PATH, HOME: "/nonexistent" },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(result.stdout.trim()).toBe("42");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("frees unreachable objects through bun:jsc's fullGC under Node", () => {
+    const directory = mkdtempSync(join(tmpdir(), "ccc-preamble-jsc-"));
+
+    try {
+      const scriptPath = join(directory, "preamble.mjs");
+      writeFileSync(scriptPath, `${buildGraphPreambleModule([])}
+const jsc = __cccBun.__importMetaRequire("bun:jsc");
+let dropped;
+(() => { dropped = new WeakRef({ payload: "unreachable" }); })();
+await new Promise((resolve) => setTimeout(resolve, 0));
+const youngHeapBytes = jsc.edenGC();
+const heapBytes = jsc.fullGC();
+console.log(JSON.stringify({ isCollected: dropped.deref() === undefined, young: typeof youngHeapBytes, full: typeof heapBytes }));
+`);
+      const result = spawnSync("node", [scriptPath], {
+        cwd: directory,
+        env: {
+          ...process.env,
+          CCC_CLAUDE_WRAPPER_PKG_JSON: fileURLToPath(new URL("../../package.json", import.meta.url)),
+        },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ isCollected: true, young: "number", full: "number" });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("reports Bun.Archive as unsupported to the Projects document copy under Node", () => {
     const directory = mkdtempSync(join(tmpdir(), "ccc-preamble-archive-"));
 
@@ -723,6 +791,7 @@ console.log(JSON.stringify({
       "const r = 5",
       "class C2 {}",
       "{ a: r, b: 2 }",
+      "async function* pairs() { yield 1; yield 2 }\nconst got = []\nfor await (const g of pairs()) got.push(g)\ngot",
       "[typeof f, typeof K, typeof C2, x, y, z, q, s, v, n, w, i, r]",
     ];
     const syntaxErrorScript = "let a = ;\nfoo";
@@ -741,6 +810,15 @@ console.log(JSON.stringify({
 
       return completions;
     };
+
+    const wrapperStatementTypesSchema = z
+      .object({ expression: z.object({ callee: z.object({ body: z.object({ body: z.array(z.object({ type: z.string() })) }) }) }) })
+      .transform(({ expression }) => expression.callee.body.body.map(({ type }) => type).filter((type) => type !== "EmptyStatement"));
+
+    const describeWrapper = (output: string) => ({
+      statementTypes: wrapperStatementTypesSchema.parse(parse(output, { ecmaVersion: "latest", sourceType: "script" }).body.at(-1)),
+      functionPersistLines: [...output.matchAll(/^\s*(this\.([\w$]+) = \2;)$/gm)].map(([, line]) => line),
+    });
 
     try {
       const scriptPath = join(directory, "preamble.mjs");
@@ -793,8 +871,12 @@ console.log(JSON.stringify({
       }
 
       const bun = new Bun.Transpiler(options);
-      expect(await runReplSession(shimmed.outputs)).toEqual(await runReplSession(scripts.map((script) => bun.transformSync(script))));
+      const bunOutputs = scripts.map((script) => bun.transformSync(script));
+      expect(await runReplSession(shimmed.outputs)).toEqual(await runReplSession(bunOutputs));
       expect(shimmed.imports).toEqual(bun.scanImports(importScript));
+
+      // the REPL tool compares the transpiled statements with the script, so equal completions are not enough
+      expect(shimmed.outputs.map(describeWrapper)).toEqual(bunOutputs.map(describeWrapper));
 
       let bunSyntaxError: unknown;
 
@@ -927,6 +1009,79 @@ process.exit(0);
         { authority: `127.0.0.1:${targetPort}`, authorization: null },
         { authority: `127.0.0.1:${targetPort}`, authorization: "Bearer helper-token" },
         { authority: `ccc-env-proxy.invalid:${targetPort}`, authorization: null },
+      ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("hands back responses Node already decoded for Bun's fetch decompress option under Node", () => {
+    const directory = mkdtempSync(join(tmpdir(), "ccc-preamble-decompress-"));
+
+    try {
+      const scriptPath = join(directory, "preamble.mjs");
+      writeFileSync(scriptPath, `${buildGraphPreambleModule([])}
+const { createServer } = await import("node:http");
+const { gunzipSync, gzipSync } = await import("node:zlib");
+const socketPath = \`\${process.cwd()}/api.sock\`;
+const server = createServer((request, response) => {
+  const chunks = [];
+  request.on("data", (chunk) => chunks.push(chunk));
+  request.on("end", () => {
+    const acceptEncoding = request.headers["accept-encoding"] ?? null;
+    const requestEncoding = request.headers["content-encoding"] ?? null;
+    const raw = Buffer.concat(chunks);
+    const text = requestEncoding === "gzip" ? gunzipSync(raw).toString("utf8") : raw.toString("utf8");
+    const reply = Buffer.from(JSON.stringify({ acceptEncoding, requestEncoding, text }));
+    const body = /\\bgzip\\b/.test(acceptEncoding ?? "") ? gzipSync(reply) : reply;
+    response.writeHead(Number(request.url.slice(1)), {
+      ...(body !== reply && { "content-encoding": "gzip" }),
+      "content-length": body.length,
+    });
+    response.end(body);
+  });
+});
+await new Promise((resolve) => server.listen(socketPath, resolve));
+const read = async (status) => {
+  const response = await fetch(\`http://localhost/\${status}\`, {
+    unix: socketPath,
+    method: "POST",
+    headers: { "Accept-Encoding": "zstd, gzip, br" },
+    body: "request body",
+    compress: "gzip",
+    decompress: false,
+  });
+  return {
+    status: response.status,
+    ok: response.ok,
+    url: response.url,
+    contentEncoding: response.headers.get("content-encoding"),
+    contentLength: response.headers.get("content-length"),
+    reply: JSON.parse(await response.text()),
+  };
+};
+console.log(JSON.stringify([await read(201), await read(999)]));
+process.exit(0);
+`);
+      const result = spawnSync("node", [scriptPath], {
+        cwd: directory,
+        env: {
+          ...process.env,
+          CCC_CLAUDE_WRAPPER_PKG_JSON: fileURLToPath(new URL("../../package.json", import.meta.url)),
+        },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+
+      const reply = { acceptEncoding: "gzip, br", requestEncoding: "gzip", text: "request body" };
+      const decoded = { contentEncoding: null, contentLength: null, reply };
+      expect(JSON.parse(result.stdout.trim())).toEqual([
+        { status: 201, ok: true, url: "http://localhost/201", ...decoded },
+        { status: 999, ok: false, url: "http://localhost/999", ...decoded },
       ]);
     } finally {
       rmSync(directory, { recursive: true, force: true });

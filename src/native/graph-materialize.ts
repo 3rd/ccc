@@ -2,9 +2,11 @@ import type { GraphManifest, MaterializedGraphFile } from "./cache";
 import { NATIVE_BUNFS_ROOT_PREFIX } from "./constants";
 import type { ModuleGraph } from "./module-graph";
 import {
+  GRAPH_BUN_JSC_SHIM_NAME,
   GRAPH_NODE_FETCH_SHIM_NAME,
   GRAPH_PREAMBLE_MODULE_NAME,
   GRAPH_WS_SHIM_NAME,
+  buildGraphBunJscShimModule,
   buildGraphNodeFetchShimModule,
   buildGraphPreambleModule,
   buildGraphWsShimModule,
@@ -65,6 +67,7 @@ export const materializeGraph = (graph: ModuleGraph): MaterializedGraph => {
 
   const wsShimRelPath = `root/${GRAPH_WS_SHIM_NAME}`;
   const nodeFetchShimRelPath = `root/${GRAPH_NODE_FETCH_SHIM_NAME}`;
+  const bunJscShimRelPath = `root/${GRAPH_BUN_JSC_SHIM_NAME}`;
   const preambleRelPath = `root/${GRAPH_PREAMBLE_MODULE_NAME}`;
   const textFileNames = findTextFileNames(graph).map((name) => `${NATIVE_BUNFS_ROOT_PREFIX}${name}`);
   files.push(
@@ -72,6 +75,7 @@ export const materializeGraph = (graph: ModuleGraph): MaterializedGraph => {
     { relPath: preambleRelPath, contents: buildGraphPreambleModule(textFileNames), substitutePrefix: true },
     { relPath: wsShimRelPath, contents: buildGraphWsShimModule(), substitutePrefix: true },
     { relPath: nodeFetchShimRelPath, contents: buildGraphNodeFetchShimModule(), substitutePrefix: true },
+    { relPath: bunJscShimRelPath, contents: buildGraphBunJscShimModule(), substitutePrefix: true },
     { relPath: "root/package.json", contents: '{"type":"module"}\n', substitutePrefix: false },
   );
 
@@ -84,7 +88,7 @@ export const materializeGraph = (graph: ModuleGraph): MaterializedGraph => {
       // imports, and patches that install into that shim scope (network
       // interception) anchor on its text, so it has to be patchable too
       modules: [preambleRelPath, ...modules],
-      substituted: [preambleRelPath, ...modules, wsShimRelPath, nodeFetchShimRelPath],
+      substituted: [preambleRelPath, ...modules, wsShimRelPath, nodeFetchShimRelPath, bunJscShimRelPath],
     },
   };
 };

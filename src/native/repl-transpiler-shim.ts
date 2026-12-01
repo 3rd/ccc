@@ -1,13 +1,22 @@
-// Bun.Transpiler's replMode (claude-code 2.1.326 code mode) and scanImports. the contract, taken from the
-// REPL tool's chunk, which runs `new Bun.Transpiler({ loader: "js", replMode: true }).transformSync(code)`
-// and then re-parses the output:
+// Bun.Transpiler's replMode and scanImports as the claude-code 2.1.333 REPL tool uses them. the tool runs
+// `new Bun.Transpiler({ loader: "js", replMode: true }).transformSync(code)` and then re-parses the output:
 //
-//   the output must be only top-level `var name;` declarations without initializers, then one statement
-//   that calls a parameterless arrow or function expression with no arguments; anything else makes every
-//   script fail with "a fault in the tool". every top-level declaration of the input, and every var in a
+//   the output must be only top-level `var name;` declarations without initializers, then one statement that
+//   calls a parameterless, non-generator arrow or function expression with no arguments; anything else makes
+//   every script fail with "a fault in the tool". every top-level declaration of the input, and every var in a
 //   block or for head outside a function, is hoisted into those `var` names, because the tool reads them to
 //   refuse a script that would overwrite a global, and because only they persist on the vm context between
 //   scripts
+//   for a script the model wrote, the tool compares the called function's body with the input statement by
+//   statement and refuses the script as "would not run as written" at the first difference. it accepts only
+//   these rewrites: an initialized top-level declaration becomes an assignment in place (a class becomes
+//   `Name = class Name …`), a declaration without initializers and an empty statement emit nothing, a var in a
+//   block, switch case, or for head becomes assignments, the completion statement becomes the returned `value`,
+//   and a script that starts with { and parses as one object is compared as that object. every other statement
+//   keeps its place and structure; literals compare by value
+//   a top-level function declaration stays in place as written, and the last declaration of each name comes
+//   right after exactly `this.name = name;`: the tool refuses the script without that line, deletes it by that
+//   exact text when the script keeps a name such as `log` to itself, and the line is what persists the function
 //   the call's promise resolves to `{ __proto__: null, value: <completion> }` when the script ends in an
 //   expression, an initialized declaration, or a class; the tool unwraps `value`, and its stack quoting
 //   expects `__proto__: null,` and `value: …` on their own lines
@@ -152,8 +161,8 @@ export const REPL_TRANSPILER_SHIM = [
   "",
   "  const text = (node) => source.slice(node.start, node.end);",
   "  const completionStatement = program.body.findLast((statement) => !__cccEmitsNothing(statement));",
+  '  const lastFunctionDeclarationsByName = new Map(program.body.filter((statement) => statement.type === "FunctionDeclaration").map((statement) => [statement.id.name, statement]));',
   "  const names = [];",
-  "  const functionAssignments = [];",
   "  const statements = [];",
   "  let completion;",
   "  for (const statement of program.body) {",
@@ -171,7 +180,14 @@ export const REPL_TRANSPILER_SHIM = [
   "      }",
   '    } else if (statement.type === "FunctionDeclaration") {',
   "      names.push(statement.id.name);",
-  '      functionAssignments.push(statement.id.name + " = " + text(statement) + ";");',
+  "",
+  "      // the tool requires exactly this line right before the last top-level declaration of a name, and it persists",
+  "      // the function for later scripts",
+  "      if (lastFunctionDeclarationsByName.get(statement.id.name) === statement) {",
+  '        statements.push("this." + statement.id.name + " = " + statement.id.name + ";");',
+  "      }",
+  "",
+  "      statements.push(text(statement));",
   '    } else if (statement.type === "ClassDeclaration") {',
   "      names.push(statement.id.name);",
   '      const assignment = statement.id.name + " = " + text(statement);',
@@ -187,14 +203,15 @@ export const REPL_TRANSPILER_SHIM = [
   "      // script; bun scopes it to its block. neither keeps it for the next script",
   "      const rewrites = __cccNestedVarRewrites(statement, text);",
   "      names.push(...rewrites.flatMap((rewrite) => rewrite.names));",
-  "      // a copied statement can end without a semicolon, and the declaration that followed it may now be gone, moved",
-  "      // to the top, or start with ( or [; without the added ; the next emitted line would continue the statement",
+  "      // a copied statement can end without a semicolon, and the line emitted after it can start with ( or [ once a",
+  "      // declaration between them is gone or rewritten as an assignment; without the added ; that line would continue",
+  "      // the statement",
   "      const statementText = __cccSliceWithRewrites(source, statement, rewrites);",
   '      statements.push(statementText.endsWith(";") ? statementText : statementText + ";");',
   "    }",
   "  }",
   "",
-  "  return __cccReplOutput(names, [...functionAssignments, ...statements], completion);",
+  "  return __cccReplOutput(names, statements, completion);",
   "}",
   "// like bun, a dynamic import or require call counts only when its specifier is a string or a template without",
   "// substitutions, and require only with that one argument",

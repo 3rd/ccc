@@ -4,6 +4,7 @@ import { dirname, join } from "path";
 import { describe, expect, test } from "bun:test";
 import { buildCommands } from "@/config/builders/build-commands";
 import { buildMCPs } from "@/config/builders/build-mcps";
+import { buildSettings } from "@/config/builders/build-settings";
 import { buildLinkedSkills, buildSkills } from "@/config/builders/build-skills";
 import {
   createAgent,
@@ -367,6 +368,39 @@ export default createConfigMCPs({
       const entry = def?.hooks[0];
       expect(entry).toBeDefined();
       expect("enabled" in (entry ?? {})).toBe(false);
+    });
+
+    test("keeps config hooks' runner source and batching through the merge", async () => {
+      await withTempConfig(async ({ configDir }) => {
+        await writeConfigFile(
+          configDir,
+          "global/hooks.ts",
+          `
+import { createConfigHooks } from "@/config/helpers";
+import { createHook } from "@/hooks/hook-generator";
+const validation = createHook({ event: "PreToolUse", id: "merged-validation", scope: "all", handler: () => undefined });
+const recorder = createHook({ event: "PreToolUse", id: "merged-recorder", scope: "all", batchable: true, handler: () => undefined });
+export default createConfigHooks({
+  PreToolUse: [
+    { matcher: "Bash", hooks: [validation] },
+    { matcher: "Write", hooks: [recorder] },
+  ],
+});
+`,
+        );
+
+        const settings = await buildSettings(await createContext(configDir));
+        const preToolUse = JSON.stringify(settings.hooks.PreToolUse);
+        const batchPayload = /hook-batch '([^']+)'/.exec(preToolUse)?.[1];
+
+        expect(preToolUse).toMatch(/ hook 'hook_PreToolUse_merged-validation' 'all' 'config'"/);
+        expect(JSON.parse(Buffer.from(batchPayload ?? "", "base64url").toString("utf8"))).toContainEqual({
+          hookId: "hook_PreToolUse_merged-recorder",
+          matchers: ["Write"],
+          scope: "all",
+          source: "config",
+        });
+      });
     });
 
     test("returns empty result when every entry is disabled", () => {

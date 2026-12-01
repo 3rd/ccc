@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { parse as parseDotenv } from "dotenv";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveCccCacheRoot } from "@/utils/cache-directory";
@@ -136,6 +137,29 @@ export const preparationCacheMode = (env: NodeJS.ProcessEnv = process.env) => {
   if (raw === "verify") return "verify";
 
   return "use";
+};
+
+/**
+ * The launch environment as the cache keys, stores, and fills it: the process environment over the values of the private
+ * env file CCC_PRIVATE_ENV_FILE names. The outer launcher keeps that file's values out of the process environment and
+ * the settings read them from the file, so without them a preparation that sets one of them, such as a profile's OAuth
+ * token, counts as one that produced a secret and is never cached. The file is parsed with dotenv, as the settings parse
+ * it, so the values the settings produce match these.
+ */
+export const readCacheLaunchEnv = (env: NodeJS.ProcessEnv) => {
+  const launchEnv: Record<string, string> = {};
+
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+
+    launchEnv[name] = value;
+  }
+
+  const privateEnvPath = launchEnv.CCC_PRIVATE_ENV_FILE;
+  const hasPrivateEnvFile = privateEnvPath !== undefined && existsSync(privateEnvPath);
+  if (!hasPrivateEnvFile) return launchEnv;
+
+  return { ...parseDotenv(readFileSync(privateEnvPath)), ...launchEnv };
 };
 
 const cacheDirectory = () => path.join(resolveCccCacheRoot(), "preparation");
