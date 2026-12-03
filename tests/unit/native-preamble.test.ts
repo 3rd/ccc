@@ -504,6 +504,37 @@ console.log(JSON.stringify({ isCollected: dropped.deref() === undefined, young: 
     }
   });
 
+  test("lets the script sandbox mark its helpers as not inlinable under Node", () => {
+    const directory = mkdtempSync(join(tmpdir(), "ccc-preamble-jsc-no-inline-"));
+
+    try {
+      const scriptPath = join(directory, "preamble.mjs");
+      writeFileSync(scriptPath, `${buildGraphPreambleModule([])}
+const Vt = __cccBun.__importMetaRequire;
+function Jh(){return!0}
+function F6(e){if(Jh())Vt("bun:jsc").noInline(e);return e}
+const helper = () => "ran";
+console.log(JSON.stringify({ isSameFunction: F6(helper) === helper, result: F6(helper)() }));
+`);
+      const result = spawnSync("node", [scriptPath], {
+        cwd: directory,
+        env: {
+          ...process.env,
+          CCC_CLAUDE_WRAPPER_PKG_JSON: fileURLToPath(new URL("../../package.json", import.meta.url)),
+        },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ isSameFunction: true, result: "ran" });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("reports Bun.Archive as unsupported to the Projects document copy under Node", () => {
     const directory = mkdtempSync(join(tmpdir(), "ccc-preamble-archive-"));
 

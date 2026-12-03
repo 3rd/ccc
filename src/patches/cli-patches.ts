@@ -123,6 +123,21 @@ const assumeBunRuntime: RuntimePatch = {
   },
 };
 
+// since 2.1.334 the vm hardening behind code mode scripts and workflows throws "Can't run scripts on
+// this JavaScript engine" when a non-strict function still has `arguments` or `caller` afterwards,
+// but only where the is-bun helper is true. v8 defines both on every non-strict function as own
+// non-configurable properties, so with assume-bun-runtime every script failed. this skips the check;
+// scripts then run with those properties present, as they did under CCC before 2.1.334.
+const skipFunctionCallerEngineCheck: RuntimePatch = {
+  name: "skip-function-caller-engine-check",
+  fn: (content) => {
+    const re =
+      /[\w$]+\(\)(&&[\w$]+\.runInContext\("\(f => 'arguments' in f \|\| 'caller' in f\)\(function \(\) \{\}\)")/;
+
+    return content.replace(re, (_match, probe) => `!1${probe}`);
+  },
+};
+
 // built-in string replacements
 const builtInStringPatches: RuntimePatch[] = [
   // disable unwanted features
@@ -133,6 +148,7 @@ const builtInStringPatches: RuntimePatch[] = [
   builtinPluginHooksInMemory,
   devModsAfterHostBind,
   assumeBunRuntime,
+  skipFunctionCallerEngineCheck,
 ];
 
 const labelFor = (patch: RuntimePatch) =>

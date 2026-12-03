@@ -608,8 +608,23 @@ const baseSettingsSchema = z.object({
             input: z.number().min(0).max(10_000),
             output: z.number().min(0).max(10_000),
             cacheRead: z.number().min(0).max(10_000),
-            // prices both 5-minute and 1-hour cache writes
-            cacheWrite: z.number().min(0).max(10_000),
+            // a row needs a price for both cache-write lifetimes: cacheWrite5m and cacheWrite1h,
+            // or cacheWrite for whichever of them is unset (v2.1.334)
+            cacheWrite5m: z.number().min(0).max(10_000).optional(),
+            cacheWrite1h: z.number().min(0).max(10_000).optional(),
+            cacheWrite: z.number().min(0).max(10_000).optional(),
+            // rates charged instead when the prompt is longer than abovePromptTokens, for models
+            // priced differently for long prompts, such as Haiku 5.5 (v2.1.334)
+            longPrompt: z
+              .object({
+                input: z.number().min(0).max(10_000),
+                output: z.number().min(0).max(10_000),
+                cacheRead: z.number().min(0).max(10_000),
+                abovePromptTokens: z.number().int().positive(),
+                cacheWrite5m: z.number().min(0).max(10_000),
+                cacheWrite1h: z.number().min(0).max(10_000),
+              })
+              .optional(),
           }),
         )
         .optional(),

@@ -16,6 +16,7 @@ describe("applyBuiltInPatches", () => {
       "builtin-plugin-hooks-in-memory",
       "dev-mods-after-host-bind",
       "assume-bun-runtime",
+      "skip-function-caller-engine-check",
     ]);
   });
 
@@ -57,6 +58,15 @@ globalThis.scope=new Scope();scope.connect();scope.connect();`;
     expect(runInNewContext(next.content, { process: { versions: { node: "24.0.0" } } })).toBe("available");
   });
 
+  test("script hardening accepts an engine whose functions keep arguments and caller", () => {
+    const content = `function Yh(){return!0}var ran=[],n={runInContext:(code)=>(ran.push(code),code.includes("'caller' in f"))};
+function DLe(e,t,r="scripts"){if(n.runInContext(r==="mods"?"mods hardening":"scripts hardening",e,t),r!=="mods"&&Yh()&&n.runInContext("(f => 'arguments' in f || 'caller' in f)(function () {})",e,t)!==!1)throw Error("Can't run scripts on this JavaScript engine. Update Claude Code.")}
+DLe({});ran`;
+    const next = applyBuiltInPatches(content);
+
+    expect(Array.from(runInNewContext(next.content))).toEqual(["scripts hardening"]);
+  });
+
   test("featureFlags win as server values over every class-based GrowthBook reader, including reads that skip overrides", async () => {
     const content = `const yl=(o,k)=>Object.hasOwn(o,k),exempt=new Set(["exempt"]);
 class GB{remote=new Map([["flag",1]]);getEnvironmentOverrides(){return null}
@@ -93,6 +103,7 @@ const gb=new GB();Promise.all([gb.getFeatureValueWithSource("flag",0),gb.getFeat
       "builtin-plugin-hooks-in-memory",
       "dev-mods-after-host-bind",
       "assume-bun-runtime",
+      "skip-function-caller-engine-check",
     ]);
   });
 });

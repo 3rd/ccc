@@ -143,9 +143,11 @@ const PREAMBLE = [
   "// bun:jsc's two collectors, served by V8's gc function, which exists only in a context created while",
   "// --expose-gc is on. the flag goes back off at once: left on, every later vm context, the Code Mode and",
   "// workflow sandboxes included, would get a gc global. gc runs a full collection only when called with no",
-  "// argument; an explicit undefined gets a minor one. the module's other members read JavaScriptCore",
-  "// internals V8 does not have and stay absent: the bytecode statistics reader calls its member only when",
-  "// it exists, so a stub would be reported as real numbers.",
+  "// argument; an explicit undefined gets a minor one. noInline is a JavaScriptCore JIT hint with nothing to",
+  "// do under V8, but since 2.1.334 the script sandbox calls it on every helper it builds, so without it no",
+  "// Code Mode script or workflow runs. the module's other members read JavaScriptCore internals V8 does not",
+  "// have and stay absent: the bytecode statistics reader calls its member only when it exists, so a stub",
+  "// would be reported as real numbers.",
   "let __cccV8Gc;",
   "function __cccCollect(...gcArguments) {",
   '  const v8 = __baseRequire("v8");',
@@ -157,7 +159,7 @@ const PREAMBLE = [
   "  __cccV8Gc(...gcArguments);",
   "  return v8.getHeapStatistics().used_heap_size;",
   "}",
-  'const __cccBunJsc = { fullGC: () => __cccCollect(), edenGC: () => __cccCollect({ type: "minor" }) };',
+  'const __cccBunJsc = { fullGC: () => __cccCollect(), edenGC: () => __cccCollect({ type: "minor" }), noInline: () => {} };',
   "",
   "// bun ships node-fetch + ws as builtins; node does not. shim at require-time only.",
   "function __require(specifier) {",
@@ -968,6 +970,7 @@ const impl = globalThis.__cccBun.__bunJscImpl();
 export default impl;
 export const fullGC = impl.fullGC;
 export const edenGC = impl.edenGC;
+export const noInline = impl.noInline;
 `;
 };
 
